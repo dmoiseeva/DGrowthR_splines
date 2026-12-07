@@ -1,0 +1,228 @@
+---
+title: "Spline comparison | Basis dimension sensitivity"
+output:
+  html_document:
+    toc: true
+    code_folding: show
+---
+
+Run [data preparation](05a_spline_data.Rmd) first. Compare basis
+dimensions 4 through 8 for CR, PS, and TP. Restrict the comparison to
+curves that can support the largest basis even with one timepoint held
+out and that have finite scores for all 15 configurations.
+
+```{r setup, message=FALSE}
+library(mgcv)
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(purrr)
+source("05_spline_helpers.R", local = TRUE)
+
+results_dir <- "spline_comparison_results"
+prepared <- readRDS(file.path(results_dir, "prepared_data.rds"))
+growth_data <- prepared$growth_data
+metadata <- prepared$metadata
+method_colours <- c(CR = "#2563EB", PS = "#16A34A", TP = "#9333EA")
+```
+
+## Evaluate each basis dimension
+
+```{r sweep-k}
+benchmark_basis_dimension <- function(
+    growth_data,
+    k_values = 4:8,
+    methods = c("CR", "PS", "TP")
+) {
+
+  # Split observations into separate growth curves
+  curves <- split(
+    growth_data,
+    growth_data$curve_id
+  )
+
+  # Keep a common set of eligible curves for all k
+  curves <- Filter(
+    function(x) {
+      n_distinct(x$timepoint) >= max(k_values) + 2L
+    },
+    curves
+  )
+
+  stopifnot(length(curves) > 0L)
+
+  # Construct all parameter combinations
+  tasks <- expand.grid(
+    curve_id = names(curves),
+    method = methods,
+    k = k_values,
+    stringsAsFactors = FALSE
+  )
+
+  # Evaluate prediction accuracy
+  map_dfr(seq_len(nrow(tasks)), function(i) {
+
+    id <- tasks$curve_id[i]
+    m <- tasks$method[i]
+    k_value <- tasks$k[i]
+
+    tryCatch({
+
+      cv <- get_cv_predictions(
+        data = curves[[id]],
+        method = m,
+        k = k_value
+      )
+
+      data.frame(
+        curve_id = id,
+        method = m,
+        k = k_value,
+        RMSE_CV = rmse(cv$observed, cv$predicted),
+        MAE_CV = mae(cv$observed, cv$predicted),
+        status = "success",
+        error = NA_character_
+      )
+
+    }, error = function(e) {
+
+      data.frame(
+        curve_id = id,
+        method = m,
+        k = k_value,
+        RMSE_CV = NA_real_,
+        MAE_CV = NA_real_,
+        status = "failed",
+        error = conditionMessage(e)
+      )
+
+    })
+  })
+}
+# Evaluate all basis dimensions
+sensitivity_all <- benchmark_basis_dimension(
+  growth_data = growth_data,
+  k_values = 4:8
+)
+```
+
+## Compare configurations on a common sample
+
+```{r summarize-k}
+# Use curves with complete results for all configurations
+sensitivity_paired <- sensitivity_all |>
+  filter(
+    status == "success",
+    is.finite(RMSE_CV)
+  ) |>
+  group_by(curve_id) |>
+  filter(n() == 15L) |>
+  ungroup()
+
+# Summarise predictive accuracy
+sensitivity_summary <- sensitivity_paired |>
+  group_by(method, k) |>
+  summarise(
+    n_curves = n(),
+    mean_RMSE = mean(RMSE_CV),
+    median_RMSE = median(RMSE_CV),
+    Q1_RMSE = quantile(RMSE_CV, 0.25),
+    Q3_RMSE = quantile(RMSE_CV, 0.75),
+    .groups = "drop"
+  )
+
+print(sensitivity_summary)
+
+ggplot(
+  sensitivity_summary,
+  aes(
+    x = k,
+    y = median_RMSE,
+    color = method,
+    fill = method
+  )
+) +
+  geom_ribbon(
+    aes(
+      ymin = Q1_RMSE,
+      ymax = Q3_RMSE
+    ),
+    alpha = 0.12,
+    color = NA
+  ) +
+  geom_line(linewidth = 1) +
+  geom_point(size = 2.5) +
+  scale_color_manual(values = method_colours) +
+  scale_fill_manual(values = method_colours) +
+  scale_x_continuous(breaks = 4:8) +
+  labs(
+    title = "Sensitivity to basis dimension",
+    subtitle = "Across all eligible example growth curves",
+    x = "Basis dimension k",
+    y = "Median cross-validation RMSE"
+  ) +
+  theme_minimal()
+```
+
+## Preferred basis dimensions
+
+```{r preferred-k}
+# Identify preferred basis dimensions for each curve
+optimal_k <- sensitivity_paired |>
+  group_by(curve_id, method) |>
+  filter(
+    near(RMSE_CV, min(RMSE_CV))
+  ) |>
+  mutate(weight = 1 / n()) |>
+  ungroup()
+
+# Calculate the frequency of optimal k
+optimal_k_summary <- optimal_k |>
+  group_by(method, k) |>
+  summarise(
+    frequency = sum(weight),
+    .groups = "drop"
+  ) |>
+  group_by(method) |>
+  complete(
+    k = 4:8,
+    fill = list(frequency = 0)
+  ) |>
+  mutate(
+    percentage = 100 * frequency / sum(frequency)
+  ) |>
+  ungroup()
+
+# Visualise basis dimension preferences
+ggplot(
+  optimal_k_summary,
+  aes(
+    x = factor(k),
+    y = percentage,
+    fill = method
+  )
+) +
+  geom_col() +
+  facet_wrap(~ method) +
+  scale_fill_manual(values = method_colours) +
+  labs(
+    title = "Frequency of optimal basis dimensions",
+    x = "Basis dimension k",
+    y = "Percentage of growth curves"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "none")
+```
+
+```{r save-sensitivity}
+saveRDS(
+  list(results = sensitivity_all, paired = sensitivity_paired, summary = sensitivity_summary),
+  file.path(results_dir, "basis_sensitivity.rds")
+)
+```
+
+## Session information
+
+```{r session}
+sessionInfo()
+```

@@ -1,0 +1,424 @@
+---
+title: "Spline comparison | Benchmark all curves"
+output:
+  html_document:
+    toc: true
+    code_folding: show
+---
+
+Run [data preparation](05a_spline_data.Rmd) first. The five-curve
+trial checks the pipeline before the full benchmark. The full benchmark
+records errors and warnings for each curve–method pair, and saves detailed
+predictions alongside the summary metrics.
+
+```{r setup, message=FALSE}
+library(mgcv)
+library(dplyr)
+source("05_spline_helpers.R", local = TRUE)
+
+results_dir <- "spline_comparison_results"
+prepared <- readRDS(file.path(results_dir, "prepared_data.rds"))
+growth_data <- prepared$growth_data
+metadata <- prepared$metadata
+methods <- prepared$methods
+```
+
+## Fit and evaluate a curve
+
+```{r evaluate-curve}
+evaluate_curve_full <- function(
+    data,
+    method,
+    k = 6,
+    n_grid = 500
+) {
+
+  # 1. Prepare and validate the input data
+  data <- data |>
+    arrange(timepoint)
+
+  curve_id <- as.character(data$curve_id[1])
+
+  n_unique <- n_distinct(data$timepoint)
+
+  stopifnot(
+    n_distinct(data$curve_id) == 1L,
+    all(is.finite(data$timepoint)),
+    all(is.finite(data$od)),
+    n_unique >= 6L
+  )
+
+  # Keep the requested basis dimension fixed
+  # even when one timepoint is excluded during CV
+  if (method != "SS" && k > n_unique - 2L) {
+    stop("Insufficient timepoints for the requested k.")
+  }
+
+  # 2. Fit the spline and measure fitting time
+  fit_time <- system.time({
+
+    model <- fit_spline(
+      data = data,
+      method = method,
+      k = k
+    )
+
+  })[["elapsed"]]
+
+  # Check GAM convergence
+  if (inherits(model, "gam") &&
+      !isTRUE(model$converged)) {
+    stop("GAM did not converge.")
+  }
+
+  # 3. Calculate training predictions and residuals
+  fitted_values <- predict_spline(
+    model,
+    data$timepoint
+  )
+
+  residual_data <- data.frame(
+    curve_id = curve_id,
+    method = method,
+    timepoint = data$timepoint,
+    observed = data$od,
+    fitted = fitted_values,
+    residual = data$od - fitted_values
+  )
+
+  # 4. Perform leave-one-timepoint-out CV
+  cv_data <- get_cv_predictions(
+    data = data,
+    method = method,
+    k = k
+  ) |>
+    mutate(curve_id = curve_id)
+
+  # 5. Generate a common prediction grid
+  t_min <- min(data$timepoint)
+  t_max <- max(data$timepoint)
+
+  prediction_grid <- seq(
+    t_min,
+    t_max,
+    length.out = n_grid
+  )
+
+  prediction_time <- system.time({
+
+    prediction_data <- data.frame(
+      curve_id = curve_id,
+      method = method,
+      timepoint = prediction_grid,
+      prediction = predict_spline(
+        model, prediction_grid
+      )
+    )
+
+  })[["elapsed"]]
+
+  # 6. Calculate derivatives
+  h <- 0.001 * (t_max - t_min)
+
+  derivative_grid <- seq(
+    t_min + h,
+    t_max - h,
+    length.out = n_grid
+  )
+
+  derivative_data <- calculate_derivatives(
+    model = model,
+    timepoints = derivative_grid,
+    h = h
+  ) |>
+    mutate(
+      curve_id = curve_id,
+      method = method
+    )
+
+  # 7. Calculate biological growth characteristics
+  growth_parameters <- calculate_growth_parameters(
+    model = model,
+    t_min = t_min,
+    t_max = t_max,
+    n_grid = n_grid
+  )
+
+  # 8. Summarise model performance
+  metrics <- data.frame(
+    curve_id = curve_id,
+    method = method,
+    k = if (method == "SS") NA_integer_ else k,
+    n_obs = nrow(data),
+    n_timepoints = n_unique,
+    n_test = nrow(cv_data),
+
+    RMSE_train = rmse(
+      data$od, fitted_values
+    ),
+
+    MAE_train = mae(
+      data$od, fitted_values
+    ),
+
+    RMSE_CV = rmse(
+      cv_data$observed,
+      cv_data$predicted
+    ),
+
+    MAE_CV = mae(
+      cv_data$observed,
+      cv_data$predicted
+    ),
+
+    EDF = get_edf(model),
+
+    AIC = if (inherits(model, "gam")) {
+      AIC(model)
+    } else {
+      NA_real_
+    },
+
+    fit_time_ms = fit_time * 1000,
+
+    prediction_time_ms = prediction_time * 1000
+  )
+
+  # 9. Return all results as a structured list
+  list(
+    metrics = bind_cols(
+      metrics,
+      growth_parameters
+    ),
+    residuals = residual_data,
+    cv_predictions = cv_data,
+    predictions = prediction_data,
+    derivatives = derivative_data
+  )
+}
+```
+
+## Capture warnings and failures
+
+```{r capture-problems}
+safe_evaluate_curve_full <- function(
+    data,
+    method,
+    k = 6,
+    n_grid = 500
+) {
+
+  warning_messages <- character()
+
+  tryCatch(
+
+    withCallingHandlers({
+
+      # Run the complete evaluation
+      result <- evaluate_curve_full(
+        data = data,
+        method = method,
+        k = k,
+        n_grid = n_grid
+      )
+
+      # Record successful execution
+      result$metrics$status <- "success"
+      result$metrics$error <- NA_character_
+
+      result$metrics$warnings <- paste(
+        unique(warning_messages),
+        collapse = "; "
+      )
+
+      result
+
+    }, warning = function(w) {
+
+      # Store warnings for later inspection
+      warning_messages <<- c(
+        warning_messages,
+        conditionMessage(w)
+      )
+
+      invokeRestart("muffleWarning")
+
+    }),
+
+    error = function(e) {
+
+      # Return a failure record
+      list(
+        metrics = data.frame(
+          curve_id = as.character(data$curve_id[1]),
+          method = method,
+          k = if (method == "SS") NA_integer_ else k,
+          status = "failed",
+          error = conditionMessage(e),
+          warnings = paste(
+            unique(warning_messages),
+            collapse = "; "
+          )
+        ),
+
+        residuals = NULL,
+        cv_predictions = NULL,
+        predictions = NULL,
+        derivatives = NULL
+      )
+
+    }
+  )
+}
+```
+
+## Run every curve–method combination
+
+```{r benchmark-function}
+benchmark_splines <- function(
+    growth_data,
+    dataset_name,
+    methods = c("CR", "PS", "TP", "SS"),
+    k = 6,
+    n_grid = 500
+) {
+
+  # 1. Validate the required input columns
+  stopifnot(
+    all(
+      c("curve_id", "timepoint", "od") %in%
+        names(growth_data)
+    )
+  )
+
+  # 2. Split the dataset into individual curves
+  curve_list <- split(
+    growth_data,
+    growth_data$curve_id
+  )
+
+  # 3. Create all curve-method combinations
+  tasks <- expand.grid(
+    curve_id = names(curve_list),
+    method = methods,
+    stringsAsFactors = FALSE
+  )
+
+  # 4. Evaluate every combination
+  results <- vector(
+    "list",
+    nrow(tasks)
+  )
+
+  for (i in seq_len(nrow(tasks))) {
+
+    id <- tasks$curve_id[i]
+    m  <- tasks$method[i]
+
+    results[[i]] <- safe_evaluate_curve_full(
+      data = curve_list[[id]],
+      method = m,
+      k = k,
+      n_grid = n_grid
+    )
+
+    # Report progress
+    if (i %% 50L == 0L || i == nrow(tasks)) {
+
+      message(
+        dataset_name, ": ",
+        i, " / ", nrow(tasks),
+        " combinations completed"
+      )
+    }
+  }
+
+  # 5. Combine individual results
+  components <- c(
+    "metrics",
+    "residuals",
+    "cv_predictions",
+    "predictions",
+    "derivatives"
+  )
+
+  output <- setNames(
+    lapply(components, function(component) {
+
+      bind_rows(
+        lapply(
+          results,
+          function(x) x[[component]]
+        )
+      ) |>
+        mutate(dataset = dataset_name)
+
+    }),
+    components
+  )
+
+  return(output)
+}
+```
+
+## Try five curves
+
+```{r trial}
+test_ids <- head(
+  unique(growth_data$curve_id),
+  5
+)
+
+small_data <- growth_data |>
+  filter(curve_id %in% test_ids)
+
+# Test the benchmarking pipeline
+small_results <- benchmark_splines(
+  growth_data = small_data,
+  dataset_name = "Example_test",
+  k = 6
+)
+
+print(small_results$metrics)
+
+table(
+  small_results$metrics$method,
+  small_results$metrics$status
+)
+```
+
+## Run the full benchmark
+
+```{r benchmark-all}
+example_results <- benchmark_splines(
+  growth_data = growth_data,
+  dataset_name = "Example",
+  methods = c("CR", "PS", "TP", "SS"),
+  k = 6,
+  n_grid = 500
+)
+
+# Extract the individual result tables
+all_metrics <- example_results$metrics
+all_residuals <- example_results$residuals
+all_cv <- example_results$cv_predictions
+all_predictions <- example_results$predictions
+all_derivatives <- example_results$derivatives
+
+# Inspect output dimensions
+dim(all_metrics)
+dim(all_residuals)
+dim(all_cv)
+dim(all_predictions)
+dim(all_derivatives)
+```
+
+```{r save-benchmark}
+saveRDS(example_results, file.path(results_dir, "example_benchmark.rds"))
+```
+
+## Session information
+
+```{r session}
+sessionInfo()
+```

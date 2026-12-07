@@ -1,0 +1,587 @@
+---
+title: "Spline comparison | Benchmark results"
+output:
+  html_document:
+    toc: true
+    code_folding: show
+---
+
+Run [data preparation](05a_spline_data.Rmd) and
+[the benchmark](05c_spline_benchmark.Rmd) first. The reliability summary
+includes every attempted fit. Paired comparisons use curves with finite
+cross-validation errors for all four methods and matching holdout counts.
+
+```{r setup, message=FALSE}
+library(mgcv)
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(microbenchmark)
+source("05_spline_helpers.R", local = TRUE)
+
+results_dir <- "spline_comparison_results"
+prepared <- readRDS(file.path(results_dir, "prepared_data.rds"))
+growth_data <- prepared$growth_data
+metadata <- prepared$metadata
+methods <- prepared$methods
+example_results <- readRDS(file.path(results_dir, "example_benchmark.rds"))
+curve_list <- split(growth_data, growth_data$curve_id)
+set.seed(42)
+```
+
+## Reliability and paired sample
+
+```{r reliability}
+all_metrics <- example_results$metrics
+all_residuals <- example_results$residuals
+all_cv <- example_results$cv_predictions
+all_predictions <- example_results$predictions
+all_derivatives <- example_results$derivatives
+
+# Inspect output dimensions
+dim(all_metrics)
+dim(all_residuals)
+dim(all_cv)
+dim(all_predictions)
+dim(all_derivatives)
+
+# Summarise computational failures
+reliability_summary <- all_metrics |>
+  group_by(method) |>
+  summarise(
+    n_attempts = n(),
+
+    n_success = sum(
+      status == "success"
+    ),
+
+    n_failed = sum(
+      status == "failed"
+    ),
+
+    success_rate = mean(
+      status == "success"
+    ) * 100,
+
+    n_with_warnings = sum(
+      !is.na(warnings) & nzchar(warnings)
+    ),
+
+    .groups = "drop"
+  )
+
+print(reliability_summary)
+
+# Inspect failures
+all_metrics |>
+  filter(status == "failed") |>
+  select(curve_id, method, error)
+
+# Inspect warnings
+all_metrics |>
+  filter(!is.na(warnings), warnings != "") |>
+  select(curve_id, method, warnings)
+
+# Identify curves missing after preprocessing
+setdiff(
+  metadata$curve_id,
+  unique(growth_data$curve_id)
+)
+
+# Retain a common set of successfully evaluated curves
+paired_metrics <- all_metrics |>
+  filter(
+    status == "success",
+    is.finite(RMSE_CV),
+    is.finite(MAE_CV)
+  ) |>
+  group_by(curve_id) |>
+  filter(
+    n_distinct(method) == 4L,
+    n_distinct(n_test) == 1L
+  ) |>
+  ungroup() |>
+  left_join(
+    metadata,
+    by = "curve_id"
+  )
+
+# Number of curves in the paired comparison
+n_distinct(paired_metrics$curve_id)
+```
+
+## Per-curve and pooled prediction errors
+
+```{r accuracy}
+method_summary <- paired_metrics |>
+  group_by(method) |>
+  summarise(
+
+    n_curves = n(),
+
+  # Prediction accuracy
+
+    mean_RMSE = mean(RMSE_CV),
+    median_RMSE = median(RMSE_CV),
+    sd_RMSE = sd(RMSE_CV),
+    IQR_RMSE = IQR(RMSE_CV),
+
+    mean_MAE = mean(MAE_CV),
+    median_MAE = median(MAE_CV),
+
+    # Model fit and complexity
+    mean_train_RMSE = mean(RMSE_train),
+    mean_EDF = mean(EDF),
+
+    # Computational performance
+    median_fit_ms = median(fit_time_ms),
+    mean_fit_ms = mean(fit_time_ms),
+    total_fit_sec = sum(fit_time_ms) / 1000,
+
+    .groups = "drop"
+
+  ) |>
+  arrange(mean_RMSE)
+
+print(method_summary)
+
+# Keep CV predictions from the paired set of curves
+paired_cv <- all_cv |>
+  semi_join(
+    paired_metrics |>
+      distinct(curve_id, method),
+    by = c("curve_id", "method")
+  )
+
+# Calculate pooled prediction errors
+pooled_summary <- paired_cv |>
+  group_by(method) |>
+  summarise(
+    pooled_RMSE = sqrt(mean(error^2)),
+    pooled_MAE = mean(abs(error)),
+    n_test_total = n(),
+    .groups = "drop"
+  )
+
+print(pooled_summary)
+
+# Consistent colours across all figures
+method_colours <- c(
+  CR = "#2563EB",
+  PS = "#16A34A",
+  TP = "#9333EA",
+  SS = "#D97706"
+)
+
+ggplot(
+  paired_metrics,
+  aes(
+    x = method,
+    y = RMSE_CV,
+    fill = method
+  )
+) +
+  geom_violin(
+    alpha = 0.25,
+    trim = FALSE
+  ) +
+  geom_boxplot(
+    width = 0.18,
+    outlier.shape = NA
+  ) +
+  geom_jitter(
+    width = 0.10,
+    alpha = 0.35,
+    size = 1
+  ) +
+  scale_fill_manual(
+    values = method_colours
+  ) +
+  labs(
+    title = "Predictive accuracy across growth curves",
+    subtitle = "DGrowthR example dataset",
+    x = "Spline method",
+    y = "Cross-validation RMSE"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "none")
+```
+
+## Accuracy by treatment
+
+```{r treatment}
+ggplot(
+  paired_metrics,
+  aes(
+    x = method,
+    y = RMSE_CV,
+    fill = method
+  )
+) +
+  geom_boxplot(alpha = 0.7) +
+  facet_wrap(~ Treatment) +
+  scale_fill_manual(
+    values = method_colours
+  ) +
+  labs(
+    title = "Predictive accuracy by experimental condition",
+    x = "Spline method",
+    y = "Cross-validation RMSE"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "none")
+
+# Mean CV RMSE within each treatment group
+treatment_summary <- paired_metrics |>
+  group_by(Treatment, method) |>
+  summarise(
+    mean_RMSE = mean(RMSE_CV),
+    .groups = "drop"
+  )
+
+ggplot(
+  treatment_summary,
+  aes(
+    x = method,
+    y = Treatment,
+    fill = mean_RMSE
+  )
+) +
+  geom_tile(color = "white") +
+  geom_text(
+    aes(label = round(mean_RMSE, 3)),
+    size = 3.5
+  ) +
+  scale_fill_viridis_c(
+    direction = -1
+  ) +
+  labs(
+    title = "Predictive performance by treatment",
+    x = "Spline method",
+    y = "Treatment",
+    fill = "Mean RMSE"
+  ) +
+  theme_minimal()
+```
+
+## Paired differences against CR
+
+```{r paired-differences}
+# Create paired RMSE values
+rmse_wide <- paired_metrics |>
+  select(
+    curve_id,
+    method,
+    RMSE_CV
+  ) |>
+  pivot_wider(
+    names_from = method,
+    values_from = RMSE_CV
+  )
+
+head(rmse_wide)
+
+# Calculate paired differences
+rmse_differences <- rmse_wide |>
+  transmute(
+    curve_id,
+    PS = PS - CR,
+    TP = TP - CR,
+    SS = SS - CR
+  ) |>
+  pivot_longer(
+    cols = -curve_id,
+    names_to = "method",
+    values_to = "difference"
+  )
+
+# Summarise differences
+rmse_differences |>
+  group_by(method) |>
+  summarise(
+    mean_difference = mean(difference),
+    median_difference = median(difference),
+    IQR_difference = IQR(difference),
+    proportion_better_than_CR =
+      mean(difference < 0),
+    .groups = "drop"
+  )
+
+ggplot(
+  rmse_differences,
+  aes(
+    x = method,
+    y = difference,
+    fill = method
+  )
+) +
+  geom_hline(
+    yintercept = 0,
+    linetype = "dashed"
+  ) +
+  geom_boxplot() +
+  geom_jitter(
+    width = 0.1,
+    alpha = 0.3
+  ) +
+  scale_fill_manual(
+    values = method_colours
+  ) +
+  labs(
+    title = "Paired prediction error differences",
+    subtitle = "Cubic regression spline as reference",
+    x = "Alternative method",
+    y = "RMSE(method) - RMSE(CR)"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "none")
+```
+
+## Frequency of lowest error
+
+```{r winners}
+# Identify the best method for each curve
+# Fractional weights handle ties fairly
+winner_summary <- paired_metrics |>
+  group_by(curve_id) |>
+  filter(
+    near(RMSE_CV, min(RMSE_CV))
+  ) |>
+  mutate(
+    win_weight = 1 / n()
+  ) |>
+  ungroup() |>
+  group_by(method) |>
+  summarise(
+    wins = sum(win_weight),
+    .groups = "drop"
+  ) |>
+  complete(
+    method = c("CR", "PS", "TP", "SS"),
+    fill = list(wins = 0)
+  ) |>
+  mutate(
+    percentage = 100 * wins / sum(wins)
+  ) |>
+  arrange(desc(wins))
+
+print(winner_summary)
+
+ggplot(
+  winner_summary,
+  aes(
+    x = reorder(method, percentage),
+    y = percentage,
+    fill = method
+  )
+) +
+  geom_col() +
+  geom_text(
+    aes(
+      label = paste0(round(percentage, 1), "%")
+    ),
+    hjust = -0.1
+  ) +
+  coord_flip() +
+  scale_fill_manual(
+    values = method_colours
+  ) +
+  scale_y_continuous(
+    expand = expansion(mult = c(0, 0.15))
+  ) +
+  labs(
+    title = "Frequency of best predictive performance",
+    x = "Method",
+    y = "Percentage of curves"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "none")
+```
+
+## Fitting time
+
+```{r fit-time-summary}
+runtime_summary <- paired_metrics |>
+  group_by(method) |>
+  summarise(
+    median_ms = median(fit_time_ms),
+    mean_ms = mean(fit_time_ms),
+    Q1_ms = quantile(fit_time_ms, 0.25),
+    Q3_ms = quantile(fit_time_ms, 0.75),
+    p95_ms = quantile(fit_time_ms, 0.95),
+    total_sec = sum(fit_time_ms) / 1000,
+    .groups = "drop"
+  ) |>
+  arrange(median_ms)
+
+print(runtime_summary)
+```
+
+## Dataset-level timing
+
+```{r dataset-runtime}
+fit_all_curves <- function(curves, method, k = 6) {
+
+  lapply(curves, function(single_curve) {
+
+    fit_spline(
+      data = single_curve,
+      method = method,
+      k = k
+    )
+
+  })
+}
+
+# Use only the common set of successfully evaluated curves
+benchmark_ids <- unique(paired_metrics$curve_id)
+
+benchmark_curves <- curve_list[benchmark_ids]
+
+# Warm up the fitting functions
+invisible(lapply(
+  c("CR", "PS", "TP", "SS"),
+  function(m) {
+    fit_spline(benchmark_curves[[1]], m, k = 6)
+  }
+))
+
+# Benchmark complete dataset-level fitting
+runtime_benchmark <- microbenchmark(
+
+  CR = fit_all_curves(benchmark_curves, "CR"),
+
+  PS = fit_all_curves(benchmark_curves, "PS"),
+
+  TP = fit_all_curves(benchmark_curves, "TP"),
+
+  SS = fit_all_curves(benchmark_curves, "SS"),
+
+  times = 10L,
+  unit = "s"
+)
+
+summary(runtime_benchmark)
+
+# Convert nanoseconds to seconds
+runtime_df <- as.data.frame(runtime_benchmark) |>
+  mutate(runtime_sec = time / 1e9)
+
+# Visualise dataset-level runtime
+ggplot(
+  runtime_df,
+  aes(
+    x = expr,
+    y = runtime_sec,
+    fill = expr
+  )
+) +
+  geom_boxplot() +
+  geom_jitter(width = 0.08) +
+  scale_fill_manual(values = method_colours) +
+  scale_y_log10() +
+  labs(
+    title = "Dataset-level computational efficiency",
+    x = "Spline method",
+    y = "Total fitting time (seconds, log scale)"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "none")
+```
+
+## Curve roughness
+
+```{r roughness}
+# Quantify curvature over the derivative grid
+roughness_results <- all_derivatives |>
+  group_by(curve_id, method) |>
+  arrange(timepoint, .by_group = TRUE) |>
+  summarise(
+    roughness = sum(
+      diff(timepoint) *
+        (head(d2^2, -1) + tail(d2^2, -1)) / 2
+    ),
+    .groups = "drop"
+  ) |>
+  semi_join(
+    paired_metrics,
+    by = c("curve_id", "method")
+  )
+
+# Compare the curvature of estimated functions
+ggplot(
+  roughness_results,
+  aes(
+    x = method,
+    y = roughness,
+    fill = method
+  )
+) +
+  geom_boxplot() +
+  scale_fill_manual(values = method_colours) +
+  labs(
+    title = "Integrated squared second derivatives",
+    x = "Spline method",
+    y = "Roughness"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "none")
+```
+
+## Training residuals and held-out errors over time
+
+```{r residuals}
+# Restrict residuals to the paired sample
+paired_residuals <- all_residuals |>
+  semi_join(
+    paired_metrics,
+    by = c("curve_id", "method")
+  )
+
+# Plot training residuals over time
+ggplot(
+  paired_residuals,
+  aes(
+    x = factor(timepoint),
+    y = residual,
+    fill = method
+  )
+) +
+  geom_hline(
+    yintercept = 0,
+    linetype = "dashed"
+  ) +
+  geom_boxplot() +
+  facet_wrap(~ method) +
+  scale_fill_manual(values = method_colours) +
+  labs(
+    title = "Residual patterns across timepoints",
+    x = "Timepoint",
+    y = "Residual"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "none")
+
+ggplot(
+  paired_cv,
+  aes(
+    x = factor(timepoint),
+    y = abs(error),
+    fill = method
+  )
+) +
+  geom_boxplot() +
+  scale_fill_manual(values = method_colours) +
+  labs(
+    title = "Held-out prediction errors over time",
+    x = "Excluded timepoint",
+    y = "Absolute prediction error"
+  ) +
+  theme_minimal()
+```
+
+## Session information
+
+```{r session}
+sessionInfo()
+```

@@ -1,0 +1,130 @@
+---
+title: "Spline comparison | Prepare data"
+output:
+  html_document:
+    toc: true
+    code_folding: show
+---
+
+## Run the workflow
+
+| Notebook | Inputs and outputs |
+| --- | --- |
+| [Prepare data](05a_spline_data.Rmd) | Preprocesses the bundled DGrowthR example and saves the observations, metadata, and selected curve. |
+| [Inspect a single curve](05b_spline_single_curve.Rmd) | Uses the prepared data to compare fits, errors, derivatives, growth parameters, and timings for one curve. |
+| [Benchmark all curves](05c_spline_benchmark.Rmd) | Uses the prepared data and saves metrics, residuals, held-out predictions, fitted curves, and derivatives. |
+| [Report benchmark results](05d_spline_benchmark_results.Rmd) | Uses the prepared data and saved benchmark to report reliability, accuracy, runtime, and diagnostics. |
+| [Evaluate basis dimension](05e_spline_basis_sensitivity.Rmd) | Uses the prepared data to compare `k = 4:8` for the three GAM splines. |
+
+Install DGrowthR and have `mgcv`, `dplyr`, `tidyr`, `ggplot2`,
+`purrr`, `microbenchmark`, `rmarkdown`, and Pandoc available. Keep
+`05_spline_helpers.R` alongside the notebooks. Knit in the order above,
+or run this from the directory containing the notebooks.
+
+```{r render-workflow, eval=FALSE}
+for (notebook in c(
+  "05a_spline_data.Rmd",
+  "05b_spline_single_curve.Rmd",
+  "05c_spline_benchmark.Rmd",
+  "05d_spline_benchmark_results.Rmd",
+  "05e_spline_basis_sensitivity.Rmd"
+)) {
+  rmarkdown::render(notebook, envir = new.env())
+}
+```
+
+Each notebook can start with a clean R session. Data and result checkpoints
+are saved to `spline_comparison_results/` next to the notebooks. Re-render
+the dependent notebooks after changing the data or fitting settings. The
+full benchmark and basis sweep each refit models at every interior
+timepoint and may take several minutes.
+
+```{r setup, message=FALSE}
+library(DGrowthR)
+library(dplyr)
+library(ggplot2)
+
+results_dir <- "spline_comparison_results"
+```
+
+The dataset benchmark uses the original script’s detailed evaluation to
+produce both the summary metrics and the diagnostic tables in a single pass.
+
+## Load and preprocess the example dataset
+
+Log-transform optical density and use the first timepoint as the baseline,
+following `02_preprocessing.R`. Keep finite time and OD values, and use
+`DMSO_0.05_1` for the single-curve analysis.
+
+```{r prepare-data}
+od_raw <- DGrowthR::example_od_data
+metadata <- DGrowthR::example_metadata |>
+  mutate(curve_id = as.character(curve_id))
+
+dg <- DGrowthRFromData(od_data = od_raw, metadata = metadata)
+dg <- preprocess_data(
+  object = dg,
+  baseline = 1,
+  log_transform = TRUE,
+  skip_first_n_timepoints = 0
+)
+
+growth_data <- dg@od_data |>
+  as.data.frame() |>
+  select(curve_id, timepoint, od) |>
+  mutate(curve_id = as.character(curve_id)) |>
+  filter(
+    is.finite(timepoint),
+    is.finite(od)
+  ) |>
+  arrange(curve_id, timepoint)
+
+methods <- c("CR", "PS", "TP", "SS")
+selected_curve <- "DMSO_0.05_1"
+stopifnot(
+  !anyDuplicated(metadata$curve_id),
+  n_distinct(growth_data$timepoint[growth_data$curve_id == selected_curve]) >= 10L
+)
+
+count(metadata, Treatment)
+summarise(growth_data, curves = n_distinct(curve_id), observations = n())
+```
+
+## Inspect preprocessed curves
+
+```{r plot-curves}
+growth_data |>
+  left_join(metadata, by = "curve_id") |>
+  ggplot(
+    aes(
+      x = timepoint,
+      y = od,
+      group = curve_id,
+      color = Treatment
+    )
+  ) +
+  geom_line(alpha = 0.4) +
+  facet_wrap(~ Treatment) +
+  labs(
+    title = "Growth curves in the DGrowthR example dataset",
+    x = "Time",
+    y = "Baseline-corrected log(OD)"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "none")
+```
+
+```{r save-prepared-data}
+dir.create(results_dir, showWarnings = FALSE)
+saveRDS(
+  list(growth_data = growth_data, metadata = metadata,
+       methods = methods, selected_curve = selected_curve),
+  file.path(results_dir, "prepared_data.rds")
+)
+```
+
+## Session information
+
+```{r session}
+sessionInfo()
+```

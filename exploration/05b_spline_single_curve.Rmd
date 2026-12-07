@@ -1,0 +1,281 @@
+---
+title: "Spline comparison | Single curve"
+output:
+  html_document:
+    toc: true
+    code_folding: show
+---
+
+Run [data preparation](05a_spline_data.Rmd) first. Compare cubic
+regression (CR), P-spline (PS), thin plate regression (TP), and cubic
+smoothing (SS) splines on the selected curve. CR, PS, and TP use REML
+with nominal basis dimension six. SS uses generalized cross-validation.
+
+```{r setup, message=FALSE}
+library(mgcv)
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(purrr)
+library(microbenchmark)
+source("05_spline_helpers.R", local = TRUE)
+
+results_dir <- "spline_comparison_results"
+prepared <- readRDS(file.path(results_dir, "prepared_data.rds"))
+growth_data <- prepared$growth_data
+metadata <- prepared$metadata
+methods <- prepared$methods
+selected_curve <- prepared$selected_curve
+curve_data <- filter(growth_data, curve_id == selected_curve)
+```
+
+## Training error and effective degrees of freedom
+
+```{r training-error}
+models <- setNames(
+  lapply(
+    methods,
+    function(m) {
+      fit_spline(curve_data, m, k = 6)
+    }
+  ),
+  methods
+)
+
+training_results <- bind_rows(
+  lapply(methods, function(m) {
+
+    model <- models[[m]]
+
+    predicted <- predict_spline(
+      model,
+      curve_data$timepoint
+    )
+
+    data.frame(
+      method = m,
+      RMSE_train = rmse(
+        curve_data$od, predicted
+      ),
+      MAE_train = mae(
+        curve_data$od, predicted
+      ),
+      EDF = get_edf(model),
+      AIC = if (inherits(model, "gam")) {
+        AIC(model)
+      } else {
+        NA_real_
+      }
+    )
+  })
+)
+
+print(training_results)
+```
+
+## Leave-one-timepoint-out cross-validation
+
+Hold out each interior timepoint in turn and keep both endpoints in
+training. Summarize the errors from the shared validation helper.
+
+```{r cross-validation}
+cross_validate_spline <- function(data, method, k = 6) {
+  errors <- get_cv_predictions(data, method, k)
+  data.frame(
+    method = method,
+    RMSE_CV = rmse(errors$observed, errors$predicted),
+    MAE_CV = mae(errors$observed, errors$predicted),
+    n_test = nrow(errors)
+  )
+}
+
+cv_results <- bind_rows(
+  lapply(methods, function(m) {
+
+    cross_validate_spline(
+      curve_data,
+      method = m,
+      k = 6
+    )
+
+  })
+)
+
+comparison <- training_results |>
+  left_join(cv_results, by = "method") |>
+  arrange(RMSE_CV)
+
+print(comparison)
+```
+
+## Fitted curves and derivatives
+
+```{r derivatives}
+time_range <- range(curve_data$timepoint)
+
+h <- 0.001 * diff(time_range)
+
+# Avoid extrapolation during differentiation
+derivative_grid <- seq(
+  time_range[1] + h,
+  time_range[2] - h,
+  length.out = 500
+)
+
+derivative_results <- bind_rows(
+  lapply(methods, function(m) {
+
+    calculate_derivatives(
+      model = models[[m]],
+      timepoints = derivative_grid,
+      h = h
+    ) |>
+      mutate(method = m)
+
+  })
+)
+
+# Comparative graph of derivatives
+
+derivative_results |>
+  pivot_longer(
+    cols = c(prediction, d1, d2),
+    names_to = "quantity",
+    values_to = "value"
+  ) |>
+  mutate(
+    quantity = factor(
+      quantity,
+      levels = c("prediction", "d1", "d2"),
+      labels = c(
+        "Growth curve",
+        "First derivative",
+        "Second derivative"
+      )
+    )
+  ) |>
+  ggplot(
+    aes(
+      x = timepoint,
+      y = value,
+      color = method
+    )
+  ) +
+  geom_line(linewidth = 1) +
+  facet_wrap(
+    ~ quantity,
+    scales = "free_y",
+    ncol = 1
+  ) +
+  labs(
+    title = "Comparison of spline derivatives",
+    x = "Time",
+    y = NULL
+  ) +
+  theme_minimal()
+```
+
+## Sensitivity to basis dimension
+
+```{r single-k-sensitivity}
+parameter_grid <- expand.grid(
+  method = c("CR", "PS", "TP"),
+  k = c(4, 5, 6, 7, 8),
+  stringsAsFactors = FALSE
+)
+
+sensitivity_results <- map_dfr(
+  seq_len(nrow(parameter_grid)),
+
+  function(i) {
+
+    m <- parameter_grid$method[i]
+    k_value <- parameter_grid$k[i]
+
+    cross_validate_spline(
+      curve_data,
+      method = m,
+      k = k_value
+    ) |>
+      mutate(k = k_value)
+
+  }
+)
+
+print(sensitivity_results)
+
+# Plot the relationship between RMSE and k
+ggplot(
+  sensitivity_results,
+  aes(
+    x = k,
+    y = RMSE_CV,
+    color = method
+  )
+) +
+  geom_line(linewidth = 1) +
+  geom_point(size = 3) +
+  scale_x_continuous(
+    breaks = c(4, 5, 6, 7, 8)
+  ) +
+  labs(
+    title = "Sensitivity to basis dimension",
+    x = "Basis dimension k",
+    y = "Cross-validation RMSE"
+  ) +
+  theme_minimal()
+```
+
+## Fitting time
+
+```{r single-runtime}
+benchmark_results <- microbenchmark(
+  CR = fit_spline(
+    curve_data, "CR", k = 6
+  ),
+  PS = fit_spline(
+    curve_data, "PS", k = 6
+  ),
+  TP = fit_spline(
+    curve_data, "TP", k = 6
+  ),
+  SS = fit_spline(
+    curve_data, "SS"
+  ),
+  times = 100
+)
+
+print(
+  summary(benchmark_results)
+)
+
+boxplot(
+  benchmark_results,
+  log = TRUE
+)
+```
+
+## Growth parameters
+
+```{r single-growth-parameters}
+growth_parameters <- bind_rows(
+  lapply(methods, function(m) {
+
+    calculate_growth_parameters(
+      model = models[[m]],
+      t_min = min(curve_data$timepoint),
+      t_max = max(curve_data$timepoint)
+    ) |>
+      mutate(method = m)
+
+  })
+)
+
+print(growth_parameters)
+```
+
+## Session information
+
+```{r session}
+sessionInfo()
+```
