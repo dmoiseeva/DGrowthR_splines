@@ -1,5 +1,10 @@
+# Load shared paths relative to the RStudio project.
+source(file.path(rprojroot::find_root(rprojroot::has_file("DGrowthR.Rproj")),
+                 "exploration", "brenzinger_data_experiment", "paths.R"),
+       local = TRUE)
+
 # 1. Load the predictions and check that each time has the same 20 curves.
-out <- "brenzinger_log_gp_results"
+out <- log_dir
 p <- read.csv(file.path(out, "predictions.csv"))
 ids <- unique(p$curve_id)
 stopifnot(length(ids) == 20, !anyDuplicated(p[c("hours", "curve_id")]),
@@ -11,7 +16,7 @@ methods <- c(cubic = "Cubic regression spline", ps = "Penalized B-spline",
 library(DGrowthR)
 library(stringr)
 hours <- c(0, 2, seq(from = 2.739, by = 0.739, length.out = 18))
-plates <- read_multiple_plates("DGrowthR/Source_Data/Brenzinger_2024/od_data",
+plates <- read_multiple_plates(data_dir,
                                time_vector = hours)
 object <- DGrowthRFromData(plates$od_data[, c("Time", ids)],
                            metadata = data.frame(curve_id = ids))
@@ -64,3 +69,4 @@ for (method in names(methods)) {
 }
 print(head(observed, 3))
 print(means[1, ])
+

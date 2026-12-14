@@ -1,9 +1,14 @@
+# Load shared paths relative to the RStudio project.
+source(file.path(rprojroot::find_root(rprojroot::has_file("DGrowthR.Rproj")),
+                 "exploration", "brenzinger_data_experiment", "paths.R"),
+       local = TRUE)
+
 # 1. Load the same 20 conditions and their three replicate IDs.
 library(DGrowthR)
 library(stringr)
 library(mgcv)
 
-out <- "brenzinger_replicate_results"
+out <- replicate_dir
 members <- read.csv(file.path(out, "replicate_members.csv"))
 conditions <- unique(members$condition)
 stopifnot(length(conditions) == 20, nrow(members) == 60,
@@ -12,7 +17,7 @@ stopifnot(length(conditions) == 20, nrow(members) == 60,
 
 # 2. Transform each replicate separately using its own initial OD.
 hours <- c(0, 2, seq(2.739, by = 0.739, length.out = 18))
-plates <- read_multiple_plates("DGrowthR/Source_Data/Brenzinger_2024/od_data",
+plates <- read_multiple_plates(data_dir,
                                time_vector = hours)
 wide <- plates$od_data[, c("Time", members$curve_id)]
 stopifnot(all(is.finite(as.matrix(wide))), all(wide[members$curve_id] > 0))
@@ -71,3 +76,4 @@ for (scope in c("all_times", "after_baseline")) {
 scores <- do.call(rbind, scores)
 print(scores, row.names = FALSE)
 write.csv(scores, file.path(out, "replicate_holdout_scores.csv"), row.names = FALSE)
+

@@ -1,13 +1,17 @@
+# Load shared paths relative to the RStudio project.
+source(file.path(rprojroot::find_root(rprojroot::has_file("DGrowthR.Rproj")),
+                 "exploration", "brenzinger_data_experiment", "paths.R"),
+       local = TRUE)
+
 # 1. Load the plates and the 20 curve IDs from the original experiment.
 library(DGrowthR)
 library(stringr)
 library(mgcv)
 library(ggplot2)
 
-src <- "DGrowthR/Source_Data/Brenzinger_2024"
-out <- "brenzinger_replicate_results"
+out <- replicate_dir
 dir.create(out, showWarnings = FALSE)
-previous <- read.csv("brenzinger_log_gp_results/predictions.csv")
+previous <- read.csv(file.path(log_dir, "predictions.csv"))
 selected <- unique(previous$curve_id)
 hours <- c(0, 2, seq(2.739, by = 0.739, length.out = 18))
 plates <- read_multiple_plates(file.path(src, "od_data"), time_vector = hours)
@@ -48,8 +52,8 @@ for (id in conditions) {
   ps <- gam(od ~ s(timepoint, bs = "ps", k = 6, m = c(2, 2)), data = d, method = "REML")
   ss <- smooth.spline(d$timepoint, d$od, all.knots = TRUE, cv = FALSE)
   fits[[id]] <- data.frame(condition = id, hours = grid$timepoint, gp = grid$mean,
-      cubic = as.numeric(predict(cubic, newdata = grid)),
-      ps = as.numeric(predict(ps, newdata = grid)), ss = predict(ss, x = grid$timepoint)$y)
+                           cubic = as.numeric(predict(cubic, newdata = grid)),
+                           ps = as.numeric(predict(ps, newdata = grid)), ss = predict(ss, x = grid$timepoint)$y)
 }
 p <- do.call(rbind, fits)
 stopifnot(nrow(p) == 2000, !anyDuplicated(p[c("condition", "hours")]),
@@ -115,3 +119,4 @@ for (method in names(titles)) {
 scores <- do.call(rbind, scores)
 write.csv(scores, file.path(out, "agreement.csv"), row.names = FALSE)
 print(scores)
+

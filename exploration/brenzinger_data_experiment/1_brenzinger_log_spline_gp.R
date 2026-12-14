@@ -1,11 +1,15 @@
-# 1. Load packages and set paths. Run from the Thesis directory.
+# Load shared paths relative to the RStudio project.
+source(file.path(rprojroot::find_root(rprojroot::has_file("DGrowthR.Rproj")),
+                 "exploration", "brenzinger_data_experiment", "paths.R"),
+       local = TRUE)
+
+# 1. Load packages and set paths.
 library(DGrowthR)
 library(stringr)
 library(mgcv)
 library(ggplot2)
 
-data_dir <- "DGrowthR/Source_Data/Brenzinger_2024/od_data"
-out <- "brenzinger_log_gp_results"
+out <- log_dir
 dir.create(out, showWarnings = FALSE)
 
 # 2. Read the six plates on the common time scale from the DGrowthR tutorial.
@@ -91,3 +95,4 @@ comparison <- ggplot(p, aes(hours, difference)) +
   theme(panel.grid.minor = element_blank())
 ggsave(file.path(out, "ss_minus_gp_by_time.png"), comparison,
        width = 11, height = 9, dpi = 150)
+

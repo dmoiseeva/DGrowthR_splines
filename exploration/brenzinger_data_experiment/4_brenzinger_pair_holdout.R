@@ -1,13 +1,18 @@
+# Load shared paths relative to the RStudio project.
+source(file.path(rprojroot::find_root(rprojroot::has_file("DGrowthR.Rproj")),
+                 "exploration", "brenzinger_data_experiment", "paths.R"),
+       local = TRUE)
+
 # 1. Load the original plates and reuse the exact 20 curve IDs.
 library(DGrowthR)
 library(stringr)
 library(mgcv)
 
-out <- "brenzinger_log_gp_results"
+out <- log_dir
 previous <- read.csv(file.path(out, "predictions.csv"))
 ids <- unique(previous$curve_id)
 hours <- c(0, 2, seq(from = 2.739, by = 0.739, length.out = 18))
-plates <- read_multiple_plates("DGrowthR/Source_Data/Brenzinger_2024/od_data",
+plates <- read_multiple_plates(data_dir,
                                time_vector = hours)
 wide <- plates$od_data[, c("Time", ids)]
 stopifnot(length(ids) == 20, all(is.finite(as.matrix(wide))), all(wide[ids] > 0))
@@ -85,3 +90,4 @@ for (group in names(groups)) {
 scores <- do.call(rbind, scores)
 print(scores, row.names = FALSE)
 write.csv(scores, file.path(out, "pair_holdout_scores.csv"), row.names = FALSE)
+

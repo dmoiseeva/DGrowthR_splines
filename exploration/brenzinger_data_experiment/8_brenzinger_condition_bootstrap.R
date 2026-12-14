@@ -1,5 +1,10 @@
+# Load shared paths relative to the RStudio project.
+source(file.path(rprojroot::find_root(rprojroot::has_file("DGrowthR.Rproj")),
+                 "exploration", "brenzinger_data_experiment", "paths.R"),
+       local = TRUE)
+
 # 1. Load one paired score per condition for each metric.
-out <- "brenzinger_replicate_results"
+out <- replicate_dir
 scores <- read.csv(file.path(out, "condition_paired_scores.csv"))
 n <- nrow(scores)
 stopifnot(n == 20, !anyNA(scores$condition), !anyDuplicated(scores$condition))
@@ -21,3 +26,4 @@ result <- data.frame(metric = colnames(delta), mean_difference = colMeans(delta)
                      lower_95 = limits[, 1], upper_95 = limits[, 2])
 print(result, row.names = FALSE, digits = 8)
 write.csv(result, file.path(out, "condition_bootstrap_ci.csv"), row.names = FALSE)
+

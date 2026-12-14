@@ -1,6 +1,11 @@
+# Load shared paths relative to the RStudio project.
+source(file.path(rprojroot::find_root(rprojroot::has_file("DGrowthR.Rproj")),
+                 "exploration", "brenzinger_data_experiment", "paths.R"),
+       local = TRUE)
+
 # 1. Match the predictions from the same held-out replicate and time.
 library(ggplot2)
-out <- "brenzinger_replicate_results"
+out <- replicate_dir
 pred <- read.csv(file.path(out, "replicate_holdout_predictions.csv"))
 keys <- c("condition", "held_id", "hours")
 gp <- subset(pred, method == "GP")
@@ -18,8 +23,8 @@ for (id in unique(paired$condition)) {
   d <- paired[paired$condition == id, ]
   stopifnot(nrow(d) == 60, length(unique(d$held_id)) == 3)
   rows[[id]] <- data.frame(condition = id,
-      MAE_GP = mean(abs(d$gp)), MAE_SS = mean(abs(d$ss)),
-      RMSE_GP = sqrt(mean(d$gp^2)), RMSE_SS = sqrt(mean(d$ss^2)))
+                           MAE_GP = mean(abs(d$gp)), MAE_SS = mean(abs(d$ss)),
+                           RMSE_GP = sqrt(mean(d$gp^2)), RMSE_SS = sqrt(mean(d$ss^2)))
 }
 scores <- do.call(rbind, rows)
 scores$delta_MAE <- scores$MAE_SS - scores$MAE_GP
@@ -46,3 +51,4 @@ ggsave(file.path(out, "condition_paired_differences.png"), g, width = 10, height
 print(scores[, c("condition", "delta_MAE", "delta_RMSE")], row.names = FALSE)
 print(colMeans(scores[c("delta_MAE", "delta_RMSE")]))
 print(table(MAE_SS_lower = scores$delta_MAE < 0, RMSE_SS_lower = scores$delta_RMSE < 0))
+
